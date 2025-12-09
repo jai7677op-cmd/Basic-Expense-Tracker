@@ -1,0 +1,342 @@
+import csv
+import datetime
+from collections import defaultdict
+import matplotlib.pyplot as plt
+import os
+from fpdf import FPDF
+import platform
+ 
+# DATE FORMAT HELPERS
+#  
+def user_to_iso(date_str):
+    """Convert DD-MM-YYYY → YYYY-MM-DD"""
+    d = datetime.datetime.strptime(date_str, "%d-%m-%Y").date()
+    return d.isoformat()
+ 
+def iso_to_user(iso_str):
+    """Convert YYYY-MM-DD → DD-MM-YYYY"""
+    d = datetime.datetime.fromisoformat(iso_str).date()
+    return d.strftime("%d-%m-%Y")
+ 
+
+# FOLDER SETUP
+
+ 
+def setup_main_folder():
+    home = os.path.expanduser("~")
+    if platform.system() in ["Darwin", "Windows", "Linux"]:
+        main_folder = os.path.join(home, "Desktop", "Expenses")
+    else:
+        main_folder = os.path.join(home, "Expenses")
+    if not os.path.exists(main_folder):
+        os.makedirs(main_folder)
+    return os.path.abspath(main_folder)
+ 
+def choose_subfolder(main_folder):
+    while True:
+        existing = [f for f in os.listdir(main_folder) if os.path.isdir(os.path.join(main_folder, f))]
+ 
+        if existing:
+            print("\nExisting folders:")
+            for idx, f in enumerate(existing, 1):
+                print(f"{idx}. {f}")
+        else:
+            print("\nNo existing folders found.")
+ 
+        print("\n1. Create new folder\n2. Continue in existing folder")
+        choice = input("Enter choice (1/2): ").strip()
+ 
+        if choice == "1":
+            folder_name = input("Enter new folder name: ").strip()
+            if not folder_name:
+                print("Folder name cannot be empty.")
+                continue
+            path = os.path.join(main_folder, folder_name)
+            if not os.path.exists(path):
+                os.makedirs(path)
+            print(f"Created: {os.path.abspath(path)}")
+            return os.path.abspath(path)
+ 
+        elif choice == "2":
+            if not existing:
+                print("No folders exist, create new.")
+                continue
+            try:
+                sel = int(input("Select folder number: "))
+                if sel < 1 or sel > len(existing):
+                    print("Invalid.")
+                    continue
+                path = os.path.join(main_folder, existing[sel-1])
+                print(f"Using: {os.path.abspath(path)}")
+                return os.path.abspath(path)
+            except:
+                print("Invalid.")
+        else:
+            print("Enter 1 or 2 only.")
+ 
+MAIN = setup_main_folder()
+BASE = choose_subfolder(MAIN)
+DATA_FILE = os.path.join(BASE, "expenses.csv")
+print(f"\nAll files will be saved in: {BASE}")
+
+ 
+# UNDO SYSTEM
+ 
+undo_stack = []
+ 
+def save_state():
+    """Store deep copy of current expense list."""
+    snapshot = [e.to_dict().copy() for e in expenses]
+    undo_stack.append(snapshot)
+ 
+def undo():
+    if not undo_stack:
+        print("Nothing to undo.")
+        return
+    last = undo_stack.pop()
+    expenses.clear()
+    for row in last:
+        expenses.append(Expense(row["date"], row["category"], row["amount"], row["description"]))
+    save_expenses()
+    generate_charts()
+    print("Undo complete.")
+ 
+# EXPENSE CLASS
+ 
+class Expense:
+    def __init__(self, date_iso, cat, amt, desc=""):
+        self.date = date_iso
+        self.category = cat
+        self.amount = amt
+        self.description = desc
+ 
+    def to_dict(self):
+        return {"date": self.date, "category": self.category, "amount": self.amount, "description": self.description}
+ 
+# LOAD & SAVE
+ 
+def load_expenses():
+    if not os.path.exists(DATA_FILE):
+        return []
+    loaded = []
+    try:
+        with open(DATA_FILE, "r", newline="") as f:
+            r = csv.DictReader(f)
+            for row in r:
+                loaded.append(Expense(row["date"], row["category"], float(row["amount"]), row["description"]))
+    except:
+        pass
+    return loaded
+ 
+def save_expenses():
+    with open(DATA_FILE, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=["date", "category", "amount", "description"])
+        w.writeheader()
+        for e in expenses:
+            w.writerow(e.to_dict())
+ 
+# VALIDATION
+ 
+def valid_amount():
+    while True:
+        try:
+            a = float(input("Enter amount (Rs): "))
+            if a <= 0: raise ValueError
+            return a
+        except:
+            print("Invalid amount!")
+ 
+def valid_date():
+    while True:
+        d = input("Enter date (DD-MM-YYYY) or press enter for today: ").strip()
+        if not d:
+            return datetime.date.today().isoformat()
+        try:
+            return user_to_iso(d)
+        except:
+            print("Invalid date! Use DD-MM-YYYY")
+ 
+# SORT
+ 
+def sort_expenses():
+    expenses.sort(key=lambda x: datetime.datetime.fromisoformat(x.date))
+
+# CHARTS
+ 
+def generate_charts():
+    if not expenses:
+        return
+ 
+    sort_expenses()
+ 
+    category_total = defaultdict(float)
+    monthly_total = defaultdict(float)
+ 
+    for e in expenses:
+        category_total[e.category] += e.amount
+        monthly_total[e.date[:7]] += e.amount
+ 
+    pie_file = os.path.join(BASE, "category_spending.png")
+    plt.figure(figsize=(8,5))
+    plt.pie(category_total.values(), labels=category_total.keys(), autopct="%1.1f%%")
+    plt.title("Category Spending (Rs)")
+    plt.savefig(pie_file)
+    plt.close()
+ 
+    bar_file = os.path.join(BASE, "monthly_spending.png")
+    plt.figure(figsize=(8,5))
+    plt.bar(monthly_total.keys(), monthly_total.values())
+    plt.xticks(rotation=45)
+    plt.title("Monthly Spending (Rs)")
+    plt.savefig(bar_file)
+    plt.close()
+ 
+# EXPENSE OPS
+ 
+def add_expense():
+    save_state()
+    amount = valid_amount()
+    category = input("Enter category: ").strip() or "General"
+    date = valid_date()
+    desc = input("Description (optional): ").strip()
+ 
+    expenses.append(Expense(date, category, amount, desc))
+    sort_expenses()
+    save_expenses()
+    generate_charts()
+    print("Expense added.")
+ 
+def view_expenses():
+    if not expenses:
+        print("No expenses.")
+        return
+    sort_expenses()
+    print("\nDate\t\tCategory\tAmount(Rs)\tDescription")
+    print("-"*60)
+    for e in expenses:
+        print(f"{iso_to_user(e.date)}\t{e.category}\t{e.amount:.2f}\t{e.description}")
+ 
+def search_expenses():
+    q = input("Search keyword: ").lower().strip()
+    sort_expenses()
+    res = [e for e in expenses if q in e.category.lower() or q in e.description.lower()]
+    if not res:
+        print("No matches.")
+        return
+    print("\nDate\t\tCategory\tAmount(Rs)\tDescription")
+    print("-"*60)
+    for e in res:
+        print(f"{iso_to_user(e.date)}\t{e.category}\t{e.amount:.2f}\t{e.description}")
+ 
+def edit_expense():
+    save_state()
+    view_expenses()
+    d = input("Enter date of expense to edit (DD-MM-YYYY): ").strip()
+    try:
+        iso = user_to_iso(d)
+    except:
+        print("Invalid date.")
+        return
+ 
+    found = [e for e in expenses if e.date == iso]
+    if not found:
+        print("No entries for this date.")
+        return
+ 
+    for i, e in enumerate(found, 1):
+        print(f"{i}. {iso_to_user(e.date)} | {e.category} | {e.amount} | {e.description}")
+ 
+    try:
+        choice = int(input("Select number: "))
+        e = found[choice-1]
+    except:
+        print("Invalid.")
+        return
+ 
+    new_cat = input(f"New category ({e.category}): ").strip() or e.category
+    amt_in = input(f"New amount ({e.amount}): ").strip()
+    new_amt = float(amt_in) if amt_in else e.amount
+    new_desc = input(f"New description ({e.description}): ").strip() or e.description
+ 
+    e.category = new_cat
+    e.amount = new_amt
+    e.description = new_desc
+ 
+    sort_expenses()
+    save_expenses()
+    generate_charts()
+    print("Updated.")
+ 
+def delete_expense():
+    save_state()
+    view_expenses()
+ 
+    d = input("Enter date to delete (DD-MM-YYYY): ").strip()
+    try:
+        iso = user_to_iso(d)
+    except:
+        print("Invalid date.")
+        return
+ 
+    found = [e for e in expenses if e.date == iso]
+    if not found:
+        print("No entries.")
+        return
+ 
+    for i, e in enumerate(found, 1):
+        print(f"{i}. {iso_to_user(e.date)} | {e.category} | {e.amount}")
+ 
+    try:
+        ch = int(input("Select number: "))
+        exp = found[ch-1]
+    except:
+        print("Invalid.")
+        return
+ 
+    expenses.remove(exp)
+    save_expenses()
+    generate_charts()
+    print("Deleted.")
+
+ 
+# MAIN LOOP
+ 
+expenses = load_expenses()
+generate_charts()
+ 
+while True:
+    print("\nExpense Tracker")
+    print("1. Add Expense")
+    print("2. View Expenses")
+    print("3. Search Expense")
+    print("4. Edit Expense")
+    print("5. Delete Expense")
+    print("6. Undo")
+    print("7. Export PDF")
+    print("8. Exit")
+ 
+    ch = input("Enter choice: ").strip()
+ 
+    if ch == "1": add_expense()
+    elif ch == "2": view_expenses()
+    elif ch == "3": search_expenses()
+    elif ch == "4": edit_expense()
+    elif ch == "5": delete_expense()
+    elif ch == "6": undo()
+    elif ch == "7":
+        from fpdf import FPDF
+        pdf = os.path.join(BASE, "expense_report.pdf")
+        doc = FPDF()
+        doc.add_page()
+        doc.set_font("Arial", size=12)
+        doc.cell(0,10,"Expense Report", ln=True)
+        doc.ln(5)
+        for e in expenses:
+            doc.cell(0,8,f"{iso_to_user(e.date)} | {e.category} | {e.amount} | {e.description}", ln=True)
+        doc.output(pdf)
+        print(f"PDF saved: {pdf}")
+    elif ch == "8":
+        print("Goodbye!")
+        break
+    else:
+        print("Invalid choice.")
